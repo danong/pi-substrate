@@ -67,6 +67,9 @@ type Job = {
   controller: AbortController;
   done: PromiseWithResolvers<void>;
   steer?: (message: string) => Promise<void>;
+  inbox: string[];
+  delivering?: Promise<void>;
+  settling?: boolean;
 };
 
 export class Runtime {
@@ -109,7 +112,7 @@ export class Runtime {
       return {
         task: { ...input, id, model, thinking }, context: { ...context },
         result: { id, model, thinking, label: input.label, status: "queued", submittedAt: Date.now() },
-        controller: new AbortController(), done: Promise.withResolvers<void>()
+        controller: new AbortController(), done: Promise.withResolvers<void>(), inbox: []
       };
     });
     const isolated = jobs.filter(j => j.task.workspace !== "shared");
@@ -158,13 +161,17 @@ export class Runtime {
         signal.throwIfAborted();
       }
       const output = await this.execute(job.task, {
-        ...job.context, cwd: work ?? job.context.cwd, signal, ready: steer => { job.steer = steer; }
+        ...job.context, cwd: work ?? job.context.cwd, signal, ready: steer => {
+          job.steer = steer;
+          void this.deliver(job).catch(e => console.error("Buffered instruction delivery failed:", e));
+        }
       }, data => { Object.assign(result, data); this.changed(); });
       result.output = output.length > 8000 ? output.slice(0, 8000) + "… [truncated]" : output;
     } catch (e) {
       status = "failed";
       result.error = String(e).slice(0, 1000);
     } finally {
+      job.settling = true;
       job.steer = undefined;
       if (job.batch && work) {
         try {
@@ -304,14 +311,28 @@ export class Runtime {
     }
   }
 
+  /** Deliver buffered instructions in order once the worker's steering handler exists. */
+  private deliver(job: Job) {
+    const operation = (job.delivering ?? Promise.resolve()).then(async () => {
+      while (job.inbox.length) {
+        const steer = job.steer;
+        if (!steer) return; // worker still initializing; instructions stay buffered
+        await steer(job.inbox.shift()!);
+      }
+    });
+    job.delivering = operation.then(() => {}, () => {});
+    return operation;
+  }
+
   async message(id: string, text: string) {
     const [job] = this.select([id]);
     if (job.result.status === "queued") {
       job.task.prompt += "\n\nAdditional instruction: " + text;
       return;
     }
-    if (!job.steer || job.controller.signal.aborted) throw Error("Agent not accepting messages");
-    await job.steer(text);
+    if (job.result.status !== "running" || job.controller.signal.aborted || job.settling) throw Error("Agent not accepting messages");
+    job.inbox.push(text);
+    await this.deliver(job);
   }
 
   async cancel(ids: string[]) {

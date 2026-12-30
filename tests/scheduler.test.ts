@@ -47,6 +47,32 @@ test("overlapping caps, steering, event waits and cancellation during teardown",
   assert.equal(calls.length, 3);
 });
 
+test("instructions during worker initialization are buffered until steering is ready", async () => {
+  const init = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<string>();
+  const delivered: string[] = [];
+  const runtime = new Runtime({ defaultModel: "local/a" }, async (_, ctx) => {
+    await init.promise; // initialization stalls before the RPC steering handler exists
+    ctx.ready(async text => {
+      delivered.push(text);
+      gate.resolve(text);
+    });
+    return gate.promise;
+  });
+  const ids = runtime.submit([task()], context);
+  assert.equal(runtime.list()[0].status, "running");
+  await runtime.message(ids[0], "first");
+  await runtime.message(ids[0], "second");
+  assert.deepEqual(delivered, []); // accepted and buffered, not rejected
+  init.resolve();
+  const { results } = await runtime.wait(ids);
+  assert.equal(results[0].status, "completed", results[0].error);
+  assert.deepEqual(delivered, ["first", "second"]); // delivered exactly once, in order
+  assert.equal(results[0].output, "first");
+  await assert.rejects(runtime.message(ids[0], "late"), /not accepting/);
+  await runtime.shutdown();
+});
+
 test("setup failure releases capacity; shutdown drains queued and running jobs", async () => {
   const runtime = new Runtime({ defaultModel: "local/a", concurrency: { total: 1 } }, async (t, ctx) => {
     if (t.model === "bad/key") throw Error("Unknown model");
