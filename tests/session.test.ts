@@ -1,7 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { sumUsage } from "../src/session.ts";
+import { sumUsage, recoverUsage } from "../src/session.ts";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("usage recovery tolerates interrupted JSONL and distinguishes missing from measured zero", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "usage-"));
+  try {
+    const file = join(dir, "session.jsonl");
+    assert.equal(await recoverUsage(file), undefined);
+    for (const totalTokens of [0, 42]) {
+      await writeFile(file, JSON.stringify({ type: "usage", usage: { totalTokens } }) + '\n{"unfinished":');
+      assert.equal((await recoverUsage(file))?.totalTokens, totalTokens);
+    }
+  } finally { await rm(dir, { recursive: true }); }
+});
 
 test("counts all billed entries once, including compacted turns and nested tool totals", () => {
   const usage = {

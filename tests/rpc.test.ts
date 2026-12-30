@@ -60,3 +60,11 @@ test("cancelling a stuck worker reaps it before the next admission", { timeout: 
   const { results } = await runtime.wait(ids);
   assert.deepEqual(results.map(r => r.status), ["cancelled", "completed"]);
 });
+
+
+for (const mode of ["descendant", "detached"]) test(`forced shutdown stops Bash (${mode})`, { timeout: 5000 }, async () => {
+  const rpc = connect([worker, mode], cwd, {}, () => {});
+  const state = await rpc.send({ type: "get_state" }) as unknown as { descendantPid: number };
+  await rpc.close(300);
+  assert.throws(() => process.kill(state.descendantPid, 0), { code: "ESRCH" });
+});

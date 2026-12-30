@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { getPackageDir, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { readFile } from "node:fs/promises";
+import { getPackageDir, parseSessionEntries, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { connect } from "./rpc.ts";
 
 export function sumUsage(entries: SessionEntry[]) {
@@ -16,6 +17,14 @@ export function sumUsage(entries: SessionEntry[]) {
     for (const k of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) sum.cost[k] += u.cost[k];
   }
   return sum;
+}
+
+export async function recoverUsage(file?: string) {
+  if (!file) return undefined;
+  try {
+    const entries = parseSessionEntries(await readFile(file, "utf8"));
+    return sumUsage(entries.filter(e => e.type !== "session"));
+  } catch { return undefined; }
 }
 
 export async function execute(
@@ -44,6 +53,8 @@ export async function runWorker(
   const end = Promise.withResolvers<void>();
   let reason = "missing response";
   let output = "";
+  let sessionFile: string | undefined;
+  let complete = false;
   const client = connect(args, context.cwd, {
     PI_AGENTS_CHILD: "1", PI_AGENTS_PARENT_SESSION_ID: context.parentId, PI_AGENTS_TASK_ID: task.id
   }, event => {
@@ -68,6 +79,7 @@ export async function runWorker(
     stop.throwIfAborted();
     if (parentFile && (await client.send({ type: "new_session", parentSession: parentFile })).cancelled) throw Error("Session creation cancelled");
     const state = await client.send({ type: "get_state" });
+    sessionFile = state.sessionFile;
     report({ sessionId: state.sessionId, sessionFile: state.sessionFile, thinking: state.thinkingLevel });
     if (`${state.model?.provider}/${state.model?.id}` !== task.model) throw Error(`Model unavailable: ${task.model}`);
     stop.throwIfAborted();
@@ -77,7 +89,9 @@ export async function runWorker(
       if ((await client.send({ type: "steer", message: text })).disposition !== "queued") throw Error("Instruction not queued");
     });
     await end.promise;
-    report({ usage: sumUsage((await client.send({ type: "get_entries" })).entries) });
+    const usage = sumUsage((await client.send({ type: "get_entries" })).entries);
+    complete = reason === "stop" && !!usage && !stop.aborted;
+    report({ usage, usageStatus: !usage ? "unavailable" : complete ? "complete" : "partial" });
     stop.throwIfAborted();
     if (reason !== "stop") throw Error(reason);
     return output;
@@ -93,5 +107,9 @@ export async function runWorker(
     stop.removeEventListener("abort", abort);
     end.resolve();
     await client.close();
+    if (!complete) {
+      const usage = await recoverUsage(sessionFile);
+      if (usage) report({ usage, usageStatus: "partial" });
+    }
   }
 }

@@ -1,11 +1,12 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import type { RpcCommand, RpcResponse, JsonAgentSessionEvent, RpcExtensionUIRequest } from "@earendil-works/pi-coding-agent";
 
 type Command = Extract<RpcCommand, { type: "prompt" | "steer" | "abort" | "get_state" | "get_entries" | "new_session" }>;
 type Data<K> = Extract<RpcResponse, { success: true; command: K }> extends { data: infer D } ? D : undefined;
 
 export function connect(args: string[], cwd: string, env: NodeJS.ProcessEnv, onEvent: (event: JsonAgentSessionEvent | RpcExtensionUIRequest) => void) {
-  const child = spawn(process.execPath, args, { cwd, env: { ...process.env, ...env } });
+  const posix = process.platform !== "win32";
+  const child = spawn(process.execPath, args, { cwd, env: { ...process.env, ...env }, detached: posix });
   const pending = new Map<string, PromiseWithResolvers<unknown>>();
   const exited = Promise.withResolvers<number | NodeJS.Signals | null>();
   const failed = Promise.withResolvers<Error>();
@@ -58,12 +59,34 @@ export function connect(args: string[], cwd: string, env: NodeJS.ProcessEnv, onE
     return p.promise as Promise<Data<C["type"]>>;
   }
 
+  function killTree(signal: NodeJS.Signals) {
+    if (posix && child.pid) {
+      try { process.kill(-child.pid, signal); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e; }
+    } else child.kill(signal);
+  }
+
   async function close(graceMs = 1500) {
     fail(Error("Pi RPC closed"));
     child.stdin.end();
-    const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+    const timer = setTimeout(() => {
+      // Pi starts its Bash tool in a separate group. Only on escalation,
+      // include directly owned group leaders while their parent is still alive.
+      if (posix && child.pid) {
+        try {
+          const rows = execFileSync("ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 500 });
+          for (const row of rows.trim().split("\n")) {
+            const [pid, parent, group] = row.trim().split(/\s+/).map(Number);
+            if (parent === child.pid && pid === group && pid > 1) {
+              try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+            }
+          }
+        } catch { /* ps unavailable: still kill the worker group */ }
+      }
+      killTree("SIGKILL");
+    }, graceMs);
     const status = await exited.promise;
     clearTimeout(timer);
+    killTree("SIGKILL");
     child.stdout.destroy();
     child.stderr.destroy();
     return status;

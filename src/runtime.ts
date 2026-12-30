@@ -29,6 +29,7 @@ export interface Result {
   sessionId?: string;
   sessionFile?: string;
   usage?: ReturnType<typeof sumUsage>;
+  usageStatus?: "complete" | "partial" | "unavailable";
   output?: string;
   error?: string;
 }
@@ -101,6 +102,7 @@ export class Runtime {
     const { result, controller: { signal } } = job;
     const start = Date.now();
     result.queueMs = start - result.submittedAt;
+    result.usageStatus = "unavailable";
     try {
       const output = await this.execute(job.task, {
         ...job.context, signal, ready: steer => { job.steer = steer; }
