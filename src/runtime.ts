@@ -41,6 +41,8 @@ export interface Result {
   usageStatus?: "complete" | "partial" | "unavailable";
   output?: string;
   error?: string;
+  activity?: string;
+  activityAt?: number;
 }
 
 type Context = Omit<Parameters<typeof execute>[1], "signal" | "ready"> & { parentModel?: string };
@@ -62,6 +64,9 @@ export class Runtime {
   private config: Config;
   private execute: typeof execute;
   private finish: (result: Result) => void;
+  private listeners = new Set<() => void>();
+  subscribe(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  private changed() { for (const listener of this.listeners) listener(); }
 
   constructor(config: Config, worker: typeof execute, finish: (result: Result) => void = () => {}) {
     this.config = structuredClone(config);
@@ -111,6 +116,7 @@ export class Runtime {
       if (running.filter(j => j.task.model.startsWith(provider + "/")).length >= (limits?.providers?.[provider] ?? Infinity)) continue;
       this.active.add(job);
       job.result.status = "running";
+      this.changed();
       void this.start(job);
     }
   }
@@ -132,7 +138,7 @@ export class Runtime {
       }
       const output = await this.execute(job.task, {
         ...job.context, cwd: work ?? job.context.cwd, signal, ready: steer => { job.steer = steer; }
-      }, data => Object.assign(result, data));
+      }, data => { Object.assign(result, data); this.changed(); });
       result.output = output.length > 8000 ? output.slice(0, 8000) + "… [truncated]" : output;
     } catch (e) {
       status = "failed";
@@ -145,7 +151,7 @@ export class Runtime {
           Object.assign(result, patch);
           if (patch.patchId) {
             job.batch.retain = true;
-            result.integration = "pending";
+            if (status === "completed") result.integration = "pending";
           }
           await rm(work, { recursive: true, force: true });
         } catch (e) {
@@ -166,13 +172,19 @@ export class Runtime {
     if (batch && --batch.remaining === 0 && !batch.retain) {
       const space = await batch.workspace.catch(() => undefined);
       if (space) {
-        await rm(space.dir, { recursive: true, force: true }).catch(console.error);
-        for (const j of this.jobs.values()) if (j.result.runDir === space.dir) delete j.result.runDir;
+        try {
+          await rm(space.dir, { recursive: true, force: true });
+          for (const j of this.jobs.values()) if (j.result.runDir === space.dir) delete j.result.runDir;
+        } catch (e) {
+          console.error(`Failed to clean workspace ${space.dir}: ${e}`);
+          for (const j of this.jobs.values()) if (j.result.runDir === space.dir) j.result.error ??= `Cleanup failed; workspace retained at ${space.dir}`;
+        }
       }
     }
     if (start !== undefined) job.result.durationMs = Date.now() - start;
     this.active.delete(job);
     job.result.status = job.controller.signal.aborted ? "cancelled" : status;
+    this.changed();
     try { this.finish(structuredClone(job.result)); }
     catch (e) { console.error("Failed to record delegation:", e); }
     job.done.resolve();

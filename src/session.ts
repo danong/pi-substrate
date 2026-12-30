@@ -40,7 +40,7 @@ export async function execute(
       join(getPackageDir(), "dist/bundle/cli.js"), "--mode", "rpc",
       "--provider", task.model.slice(0, slash), "--model", task.model.slice(slash + 1),
       context.trusted ? "--approve" : "--no-approve",
-      "--exclude-tools", "Agent,MessageAgent,StopAgent,AgentStatus,agents_*",
+      "--exclude-tools", `Agent,MessageAgent,StopAgent,AgentStatus,agents_*${task.workspace === "shared" ? ",edit,write,apply_patch" : ""}`,
       ...(!parentFile ? ["--no-session"] : []),
       ...(task.thinking ? ["--thinking", task.thinking] : [])
   ]);
@@ -56,9 +56,12 @@ export async function runWorker(
   let output = "";
   let sessionFile: string | undefined;
   let complete = false;
+  const activity = (value: string) => report({ activity: value.slice(0, 100), activityAt: Date.now() });
   const client = connect(args, context.cwd, {
     PI_AGENTS_CHILD: "1", PI_AGENTS_PARENT_SESSION_ID: context.parentId, PI_AGENTS_TASK_ID: task.id
   }, event => {
+    if (event.type === "tool_execution_start") activity(`tool: ${event.toolName}`);
+    if (event.type === "tool_execution_end") activity(`done: ${event.toolName}`);
     if (event.type === "message_end" && event.message.role === "assistant") {
       reason = event.message.errorMessage || event.message.stopReason;
       output = event.message.content.map(c => c.type === "text" ? c.text : "").join("");
@@ -84,9 +87,10 @@ export async function runWorker(
     report({ sessionId: state.sessionId, sessionFile: state.sessionFile, thinking: state.thinkingLevel });
     if (`${state.model?.provider}/${state.model?.id}` !== task.model) throw Error(`Model unavailable: ${task.model}`);
     stop.throwIfAborted();
-    const instruction = task.workspace === "shared" ? "Investigate only; do not modify files." :
-      "Edit only this private working directory. Do not commit or modify other workspaces.";
-    const { disposition } = await client.send({ type: "prompt", message: `${instruction} Do not delegate.\n\n${task.prompt}` });
+    const instruction = task.workspace === "shared" ? "Shared: investigate without modifying the parent project." :
+      "Isolated: edit only your private working directory; do not commit or modify other workspaces.";
+    const prefix = `You are a managed Pi subagent executing a bounded task.\nReturn concise results to your parent agent. Do not delegate.\n\nPI_AGENTS_CHILD=1 identifies this context and disables Substrate delegation. Subprocesses inherit this marker.\n\nStop when sufficient evidence answers your assigned task.\n\n${instruction}`;
+    const { disposition } = await client.send({ type: "prompt", message: `${prefix}\n\n${task.prompt}` });
     if (disposition !== "started") throw Error(`Unexpected prompt disposition: ${disposition}`);
     context.ready(async text => {
       if ((await client.send({ type: "steer", message: text })).disposition !== "queued") throw Error("Instruction not queued");

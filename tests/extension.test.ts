@@ -56,7 +56,7 @@ test("ordinary and codemode delegation persist usage once and integrate explicit
   const done = Promise.withResolvers<void>();
   const cli = join(process.env.PI_TEST_PACKAGE ?? getPackageDir(), "dist/bundle/cli.js");
   const rpc = connect([cli, "--mode", "rpc", "--model", "fixture/parent", "--no-approve"], cwd,
-    { PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1" }, event => {
+    { PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1", PI_AGENTS_CHILD: undefined, PI_AGENTS_PARENT_SESSION_ID: undefined, PI_AGENTS_TASK_ID: undefined }, event => {
       if (event.type === "agent_settled") done.resolve();
     });
   t.after(async () => { await rpc.close(); });
@@ -74,6 +74,8 @@ test("ordinary and codemode delegation persist usage once and integrate explicit
   assert.ok(seen.parent[0].includes("agents_run"));
   assert.ok(!seen.writer[0].includes("agents_run"));
   assert.ok(!seen.scout[0].includes("agents_run"));
+  assert.ok(!seen.scout[0].some(n => ["edit", "write", "apply_patch"].includes(n)));
+  assert.ok(seen.writer[0].some(n => ["edit", "write", "apply_patch"].includes(n)));
   const usage = entries.filter(e => e.type === "usage" && e.kind === "subagent");
   assert.deepEqual(usage.map(e => e.type === "usage" && [e.model, e.usage.totalTokens]), [["writer", 30], ["scout", 15]]);
   const finished = entries.filter(e => e.type === "custom" && e.customType === "agents.finished");

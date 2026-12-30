@@ -6,7 +6,9 @@ type Data<K> = Extract<RpcResponse, { success: true; command: K }> extends { dat
 
 export function connect(args: string[], cwd: string, env: NodeJS.ProcessEnv, onEvent: (event: JsonAgentSessionEvent | RpcExtensionUIRequest) => void) {
   const posix = process.platform !== "win32";
-  const child = spawn(process.execPath, args, { cwd, env: { ...process.env, ...env }, detached: posix });
+  const childEnv = { ...process.env, ...env };
+  for (const [key, value] of Object.entries(env)) if (value === undefined) delete childEnv[key];
+  const child = spawn(process.execPath, args, { cwd, env: childEnv, detached: posix });
   const pending = new Map<string, PromiseWithResolvers<unknown>>();
   const exited = Promise.withResolvers<number | NodeJS.Signals | null>();
   const failed = Promise.withResolvers<Error>();
