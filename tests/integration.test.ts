@@ -74,6 +74,11 @@ test("worker conflict preserves all files, allows retrying one patch; parent con
   await put("source", original);
   assert.equal((await runtime.integrate([ids[0]])).status, "integrated");
   assert.equal(await get("source"), "one");
+  const dir = runtime.list(ids)[0].runDir!;
+  await runtime.discard(ids[0]);
+  assert.deepEqual(runtime.list(ids).map(r => r.integration), ["integrated", "discarded"]);
+  await assert.rejects(fs.stat(dir), { code: "ENOENT" });
+  assert.equal(await get("source"), "one");
 });
 
 test("protect ignored files, even when identical, and reject parent symlink ancestors", async t => {
@@ -109,6 +114,7 @@ for (const race of [false, true]) test(`publication failure: ${race ? "retain ex
   if (race) {
     assert.equal(await readFile(join(result.backupPath!, "before/source"), "utf8"), original);
     await assert.rejects(runtime.integrate(ids), /Unfinished publication/);
+    await assert.rejects(runtime.discard(ids[0]), /Unfinished publication/);
   } else {
     assert.equal((await runtime.integrate(ids)).status, "integrated");
   }

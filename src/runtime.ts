@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { snapshot, type SnapshotOptions } from "./workspace.ts";
 import { integrate, type IntegrationResult } from "./integration.ts";
 import type { execute, sumUsage } from "./session.ts";
@@ -25,7 +26,7 @@ export interface Result {
   id: string;
   model: string;
   label?: string;
-  thinking?: string;
+  thinking?: ThinkingLevel;
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
   submittedAt: number;
   queueMs?: number;
@@ -35,14 +36,14 @@ export interface Result {
   runDir?: string;
   patchId?: string;
   changedFiles?: string[];
-  integration?: "pending" | "integrated";
+  integration?: "pending" | "integrated" | "discarded";
   usage?: ReturnType<typeof sumUsage>;
   usageStatus?: "complete" | "partial" | "unavailable";
   output?: string;
   error?: string;
 }
 
-type Context = Omit<Parameters<typeof execute>[1], "signal" | "ready">;
+type Context = Omit<Parameters<typeof execute>[1], "signal" | "ready"> & { parentModel?: string };
 type Job = {
   batch?: { workspace: ReturnType<typeof snapshot>; remaining: number; retain: boolean };
   result: Result;
@@ -76,7 +77,7 @@ export class Runtime {
     if (this.closed || !tasks.length) throw Error("Runtime closed or batch empty");
     const jobs = tasks.map<Job>(input => {
       const id = randomUUID();
-      const model = input.model ?? this.config.defaultModel;
+      const model = input.model ?? (this.config.defaultModel || context.parentModel || "");
       if (!input.prompt.trim() || !/^[^\s/]+\/\S+$/.test(model)) throw Error("Expected prompt and provider/model");
       const thinking = input.thinking ?? this.config.defaultThinking;
       return {
@@ -164,7 +165,10 @@ export class Runtime {
     job.batch = undefined;
     if (batch && --batch.remaining === 0 && !batch.retain) {
       const space = await batch.workspace.catch(() => undefined);
-      if (space) await rm(space.dir, { recursive: true, force: true }).catch(console.error);
+      if (space) {
+        await rm(space.dir, { recursive: true, force: true }).catch(console.error);
+        for (const j of this.jobs.values()) if (j.result.runDir === space.dir) delete j.result.runDir;
+      }
     }
     if (start !== undefined) job.result.durationMs = Date.now() - start;
     this.active.delete(job);
@@ -187,8 +191,14 @@ export class Runtime {
     return (ids ? this.select(ids) : [...this.jobs.values()]).map(j => structuredClone(j.result));
   }
 
+  private serialize<T>(fn: () => Promise<T>) {
+    const operation = this.publication.then(fn);
+    this.publication = operation.then(() => {}, () => {});
+    return operation;
+  }
+
   integrate(ids: string[]): Promise<IntegrationResult> {
-    const operation = this.publication.then(async (): Promise<IntegrationResult> => {
+    return this.serialize(async () => {
       const jobs = this.select([...new Set(ids)]);
       const dir = jobs[0].result.runDir;
       if (!dir || jobs.some(j => j.result.runDir !== dir)) throw Error("Select isolated agents from one batch");
@@ -200,13 +210,32 @@ export class Runtime {
       if (outcome.status === "integrated") for (const j of jobs) j.result.integration = "integrated";
       return outcome;
     });
-    this.publication = operation.then(() => {}, () => {});
-    return operation;
+  }
+
+  discard(id: string) {
+    return this.serialize(async () => {
+      const dir = this.select([id])[0].result.runDir;
+      if (!dir) throw Error("No retained workspace for this agent");
+      if ([...this.jobs.values()].some(j => j.batch)) throw Error("Wait for isolated tasks to finish first");
+      const marker = await lstat(join(dir, "publishing.json")).catch(e => {
+        if (e.code !== "ENOENT") throw e;
+      });
+      if (marker) throw Error(`Unfinished publication; inspect ${dir}`);
+      await rm(dir, { recursive: true, force: true });
+      for (const { result } of this.jobs.values()) {
+        if (result.runDir !== dir) continue;
+        delete result.runDir;
+        if (result.integration === "pending") result.integration = "discarded";
+      }
+    });
   }
 
   async run(tasks: Task[], context: Context, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const ids = this.submit(tasks, context);
+    return this.foreground(this.submit(tasks, context), signal);
+  }
+
+  async foreground(ids: string[], signal?: AbortSignal) {
     try {
       return (await this.wait(ids, "all", undefined, signal)).results;
     } catch (error) {

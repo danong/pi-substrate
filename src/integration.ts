@@ -60,7 +60,8 @@ async function checkout(dir: string, tree: string, dest: string, paths: string[]
 async function same(a: string, b: string) {
   const [x, y] = await Promise.all([lstat(a), lstat(b)]);
   if (x.isSymbolicLink() && y.isSymbolicLink()) return await readlink(a) === await readlink(b);
-  return x.isFile() && y.isFile() && !((x.mode ^ y.mode) & 0o111) &&
+  // Git tracks only the owner execute bit; group/other bits are parent-local.
+  return x.isFile() && y.isFile() && !((x.mode ^ y.mode) & 0o100) &&
     (await readFile(a)).equals(await readFile(b));
 }
 
@@ -68,7 +69,12 @@ async function install(from: string, to: string, mode?: number) {
   const s = await lstat(from);
   if (s.isSymbolicLink()) return symlink(await readlink(from), to);
   await fs.copyFile(from, to, constants.COPYFILE_EXCL);
-  if (mode !== undefined) await chmod(to, (mode & 0o666) | (s.mode & 0o111));
+  if (mode !== undefined) {
+    // Keep the parent's full mode (e.g. 0700, 0750) unless the git-tracked
+    // owner execute bit changed; then flip only that owner bit.
+    const exec = (mode ^ s.mode) & 0o100 ? s.mode & 0o100 : mode & 0o111;
+    await chmod(to, (mode & 0o666) | exec);
+  }
 }
 
 // No recursive deletes in the parent. Roll back only entries still matching
@@ -96,8 +102,10 @@ async function publish(root: string, stage: string, old: string[], next: string[
       undo.push(() => install(backup, file, mode));
     }
     for (const path of dirs) {
+      const mode = (await stat(path))!.mode;
       await rmdir(path);
-      undo.push(async () => { await mkdir(path); });
+      // mkdir applies the umask; restore the recorded mode explicitly.
+      undo.push(async () => { await mkdir(path); await chmod(path, mode); });
     }
     for (const p of next) {
       const file = join(root, p), source = join(stage, "after", p);
