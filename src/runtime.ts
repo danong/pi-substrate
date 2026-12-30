@@ -66,7 +66,15 @@ export class Runtime {
   private finish: (result: Result) => void;
   private listeners = new Set<() => void>();
   subscribe(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  private changed() { for (const listener of this.listeners) listener(); }
+  private changed() {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch (e) {
+        console.error("Progress listener failed:", e);
+      }
+    }
+  }
 
   constructor(config: Config, worker: typeof execute, finish: (result: Result) => void = () => {}) {
     this.config = structuredClone(config);

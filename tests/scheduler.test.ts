@@ -58,3 +58,36 @@ test("setup failure releases capacity; shutdown drains queued and running jobs",
   assert.deepEqual(runtime.list().map(r => r.status), ["failed", "cancelled", "cancelled"]);
   assert.throws(() => runtime.submit([task()], context));
 });
+
+test("throwing progress listener does not block scheduler or settlement", async () => {
+  const gates = Promise.withResolvers<string>();
+  const runtime = new Runtime({ defaultModel: "local/a", concurrency: { total: 2 } }, async (t, ctx) => {
+    ctx.ready(async () => {});
+    return gates.promise;
+  });
+
+  runtime.subscribe(() => { throw Error("UI listener crashed"); });
+
+  const ids = runtime.submit([task(), task(), task()], context);
+  
+  // First task should start despite listener throwing during drain()
+  assert.equal(runtime.list(ids)[0].status, "running");
+  
+  // Second task should also start (capacity available)
+  assert.equal(runtime.list(ids)[1].status, "running");
+  
+  // Third should be queued
+  assert.equal(runtime.list(ids)[2].status, "queued");
+  
+  // Resolve first task - settle() calls changed() which should not throw
+  gates.resolve("done");
+  
+  // Wait for completion - should not hang
+  const { timedOut, results } = await runtime.wait(ids, "all", 1000);
+  
+  // Verify settlement completed and third task was admitted
+  assert.equal(timedOut, false);
+  assert.deepEqual(results.map(r => r.status), ["completed", "completed", "completed"]);
+  
+  await runtime.shutdown();
+});
