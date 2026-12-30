@@ -48,6 +48,46 @@ export default function agents(pi: ExtensionAPI) {
   if (process.env.PI_AGENTS_CHILD === "1") return;
   const namespace = { name: "agents", description: "Delegate, steer and integrate batches of Pi agents." };
   let runtime: Runtime | undefined;
+  let uiContext: ExtensionContext | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  function refresh() {
+    if (!uiContext?.hasUI || !runtime) return;
+    const all = runtime.list();
+    const active = all.filter(r => r.status === "running" || r.status === "queued");
+    if (!active.length) { uiContext.ui.setWidget("agents", undefined); return; }
+    const completed = all.length - active.length;
+    const lines = [`Agents — ${completed}/${all.length} completed`, ...active.map(r => {
+      const elapsed = Math.floor((Date.now() - r.submittedAt) / 1000);
+      const idle = !!r.activityAt && Date.now() - r.activityAt > 30_000;
+      const activity = r.activity ? r.activity.replace(/[\r\n\t]/g, " ").slice(0, 70) : r.status;
+      return `  ${r.status === "queued" ? "○" : idle ? "◌" : "●"} ${r.model}${r.label ? ` ${r.label}` : ""}  ${elapsed}s  ${activity}${idle ? " (idle)" : ""}`;
+    })];
+    uiContext.ui.setWidget("agents", lines);
+  }
+  async function control(ctx: ExtensionContext) {
+    if (!ctx.hasUI) return;
+    const rt = get(ctx);
+    const choices = rt.list();
+    if (!choices.length) { ctx.ui.notify("No agents in this session.", "info"); return; }
+    const selected = await ctx.ui.select("Select agent", choices.map(r => `${r.id} — ${r.label ?? r.model} — ${r.status}`));
+    if (!selected) return;
+    const agent = choices.find(r => selected.startsWith(r.id));
+    if (!agent) return;
+    const action = await ctx.ui.select("Agent action", ["Send instruction", "Inspect status", "Cancel"]);
+    if (!action) return;
+    const current = rt.list([agent.id])[0];
+    if (action === "Inspect status") { ctx.ui.notify(describe([current]), "info"); return; }
+    if (action === "Send instruction") {
+      const text = await ctx.ui.input("Instruction for agent");
+      if (!text) return;
+      try { await rt.message(agent.id, text); ctx.ui.notify("Instruction sent to agent.", "info"); }
+      catch (e) { ctx.ui.notify(`Agent no longer accepts instructions: ${e}`, "warning"); }
+      return;
+    }
+    if (action === "Cancel" && (current.status === "queued" || current.status === "running") &&
+        await ctx.ui.confirm("Cancel agent?", `Cancel only ${agent.id}?`)) await rt.cancel([agent.id]);
+  }
   function get(ctx: ExtensionContext) {
     if (runtime) return runtime;
     const user = config(getAgentDir(), schema.globalConfig);
@@ -72,9 +112,17 @@ export default function agents(pi: ExtensionAPI) {
     return runtime;
   }
   pi.on("session_shutdown", async () => {
+    if (timer) clearInterval(timer);
+    timer = undefined;
+    unsubscribe?.();
+    unsubscribe = undefined;
+    uiContext?.ui.setWidget("agents", undefined);
+    uiContext = undefined;
     await runtime?.shutdown();
     runtime = undefined;
   });
+  pi.registerShortcut("ctrl+shift+a", { description: "Open Substrate agent controls", handler: async ctx => control(ctx) });
+  pi.registerCommand("agents", { description: "Inspect and steer Substrate agents", handler: async (_args, ctx) => control(ctx) });
   pi.registerCommand("agents-discard", {
     description: "Delete a settled batch's private changesets: /agents-discard <agent-id>",
     async handler(args, ctx) {
@@ -95,14 +143,18 @@ export default function agents(pi: ExtensionAPI) {
     description: "Run a batch on selected models. Isolated edits require agents_integrate; shared is read-only scouting. background returns IDs for agents_wait.",
     parameters: schema.run, outputSchema: schema.results,
     async execute(callId, { tasks, background }, signal, _update, ctx) {
+      uiContext = ctx;
+      if (!timer) timer = setInterval(refresh, 1000);
       signal?.throwIfAborted();
       const rt = get(ctx);
+      unsubscribe ??= rt.subscribe(refresh);
       const parentId = ctx.sessionManager.getSessionId();
       const ids = rt.submit(tasks, {
         cwd: ctx.cwd, parentId, parentFile: ctx.sessionManager.getSessionFile(), trusted: ctx.isProjectTrusted(),
         parentModel: ctx.model && `${ctx.model.provider}/${ctx.model.id}`
       });
       const initial = rt.list(ids);
+      refresh();
       pi.appendEntry("agents.submitted", {
         parentId, callId, tasks: initial.map(({ id, model, thinking, submittedAt }, i) => ({
           id, model, thinking, submittedAt, workspace: tasks[i].workspace ?? "isolated",

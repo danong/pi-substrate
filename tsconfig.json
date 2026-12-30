@@ -3,5 +3,6 @@
     "target": "ES2024", "module": "NodeNext", "strict": true,
     "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true,
     "erasableSyntaxOnly": true
-  }
+  },
+  "include": ["src/**/*.ts", "extensions/**/*.ts", "tests/**/*.ts"]
 }
