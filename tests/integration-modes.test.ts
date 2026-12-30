@@ -72,6 +72,28 @@ test("owner exec changes follow git semantics while keeping the other parent bit
   assert.equal(await mode(join(cwd, "raise")), 0o740, "owner exec set, other bits kept");
 });
 
+test("chmod failure after copying rolls back the new file before restoring the original", async t => {
+  const { cwd, patch, mode, snap } = await project(t);
+  const file = join(cwd, "script");
+  await writeFile(file, "original");
+  await chmod(file, 0o750);
+  const space = await snap();
+  const work = await space.checkout("w1");
+  await writeFile(join(work, "script"), "replacement");
+  const changes = await patch(space, "w1");
+  const hook = t.mock.method(fs, "chmod", async () => {
+    assert.equal(await readFile(file, "utf8"), "replacement");
+    throw Error("simulated chmod failure");
+  }, { times: 1 });
+  const result = await integrate(space.dir, [changes]);
+  hook.mock.restore();
+  assert.match(result.error ?? "", /simulated chmod failure/);
+  assert.equal(result.status, "failed");
+  assert.equal(result.parentModified, false);
+  assert.equal(await readFile(file, "utf8"), "original");
+  assert.equal(await mode(file), 0o750);
+});
+
 test("rollback restores the removed directory mode despite the umask, then retry integrates", async t => {
   t.after(pinUmask(0o027)); // plain mkdir would yield 0750 here, not 0700
   const { cwd, patch, mode, snap } = await project(t);

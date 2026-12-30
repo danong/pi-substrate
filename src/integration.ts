@@ -65,16 +65,11 @@ async function same(a: string, b: string) {
     (await readFile(a)).equals(await readFile(b));
 }
 
-async function install(from: string, to: string, mode?: number) {
+async function install(from: string, to: string) {
   const s = await lstat(from);
-  if (s.isSymbolicLink()) return symlink(await readlink(from), to);
-  await fs.copyFile(from, to, constants.COPYFILE_EXCL);
-  if (mode !== undefined) {
-    // Keep the parent's full mode (e.g. 0700, 0750) unless the git-tracked
-    // owner execute bit changed; then flip only that owner bit.
-    const exec = (mode ^ s.mode) & 0o100 ? s.mode & 0o100 : mode & 0o111;
-    await chmod(to, (mode & 0o666) | exec);
-  }
+  if (s.isSymbolicLink()) await symlink(await readlink(from), to);
+  else await fs.copyFile(from, to, constants.COPYFILE_EXCL);
+  return s;
 }
 
 // No recursive deletes in the parent. Roll back only entries still matching
@@ -99,7 +94,9 @@ async function publish(root: string, stage: string, old: string[], next: string[
       const mode = (await lstat(file)).mode;
       modes.set(p, mode);
       await unlink(file);
-      undo.push(() => install(backup, file, mode));
+      undo.push(async () => {
+        if ((await install(backup, file)).isFile()) await chmod(file, mode & 0o777);
+      });
     }
     for (const path of dirs) {
       const mode = (await stat(path))!.mode;
@@ -110,11 +107,16 @@ async function publish(root: string, stage: string, old: string[], next: string[
     for (const p of next) {
       const file = join(root, p), source = join(stage, "after", p);
       await ensureDir(dirname(file));
-      await install(source, file, modes.get(p));
+      const created = await install(source, file);
       undo.push(async () => {
         if (!await same(file, source)) throw Error(`External edit: ${p}`);
         await unlink(file);
       });
+      const mode = modes.get(p);
+      if (created.isFile() && mode !== undefined) {
+        const exec = (mode ^ created.mode) & 0o100 ? created.mode & 0o100 : mode & 0o111;
+        await fs.chmod(file, (mode & 0o666) | exec);
+      }
     }
   } catch (error) {
     let partial = false;
