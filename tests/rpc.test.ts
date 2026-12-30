@@ -40,6 +40,31 @@ test("crash after prompt acceptance releases capacity without waiting for settle
   assert.equal(b.output, "ok");
 });
 
+test("message and tool events produce a deterministic activity sequence", { timeout: 5000 }, async () => {
+  const reports: Record<string, unknown>[] = [];
+  const output = await runWorker(
+    { id: "activity", prompt: "go", model: "fixture/activity" },
+    { cwd, parentId: "test", trusted: false, signal: new AbortController().signal, ready: async () => {} },
+    data => reports.push(data),
+    [worker, "activity"]
+  );
+  assert.equal(output, "Hello world");
+  const activity = reports.filter(r => "activity" in r);
+  assert.deepEqual(activity.map(r => [r.activity, r.activityType]), [
+    ["generating", "generating"],  // execution start
+    ["generating", "generating"],  // message_start
+    ["generating", "generating"],  // message_update
+    ["tool: bash", "executing"],   // tool_execution_start
+    ["done: bash", "executing"],   // tool_execution_end
+    ["ready", "idle"],             // first turn ends
+    ["generating", "generating"],  // message_start
+    ["generating", "generating"],  // message_update
+    ["ready", "idle"]              // final turn ends
+  ]);
+  const at = activity.map(r => r.activityAt as number);
+  assert.ok(at.every((t, i) => t >= (at[i - 1] ?? 0)));
+});
+
 test("cancelling a stuck worker reaps it before the next admission", { timeout: 6000 }, async () => {
   const ready = Promise.withResolvers<void>();
   let pid = 0;

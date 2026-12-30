@@ -46,6 +46,18 @@ export interface Result {
   activityType?: "generating" | "executing" | "idle";
 }
 
+/** Lightweight projection for progress rendering; never carries outputs or usage. */
+export interface Progress {
+  id: string;
+  model: string;
+  label?: string;
+  status: Result["status"];
+  submittedAt: number;
+  activity?: string;
+  activityAt?: number;
+  activityType?: Result["activityType"];
+}
+
 type Context = Omit<Parameters<typeof execute>[1], "signal" | "ready"> & { parentModel?: string };
 type Job = {
   batch?: { workspace: ReturnType<typeof snapshot>; remaining: number; retain: boolean };
@@ -212,6 +224,14 @@ export class Runtime {
 
   list(ids?: string[]) {
     return (ids ? this.select(ids) : [...this.jobs.values()]).map(j => structuredClone(j.result));
+  }
+
+  progress(): Progress[] {
+    return [...this.jobs.values()].map(({ result }) => ({
+      id: result.id, model: result.model, label: result.label, status: result.status,
+      submittedAt: result.submittedAt, activity: result.activity, activityAt: result.activityAt,
+      activityType: result.activityType
+    }));
   }
 
   private serialize<T>(fn: () => Promise<T>) {

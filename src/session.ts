@@ -56,24 +56,21 @@ export async function runWorker(
   let output = "";
   let sessionFile: string | undefined;
   let complete = false;
-  let lastActivityAt = Date.now();
-  let activityType: "generating" | "executing" | "idle" = "idle";
-  const activity = (type: "generating" | "executing", value: string) => {
-    lastActivityAt = Date.now();
-    activityType = type;
-    report({ activity: value.slice(0, 100), activityAt: lastActivityAt, activityType });
+  const activity = (type: "generating" | "executing" | "idle", value: string) => {
+    const activityAt = Date.now();
+    report({ activity: value.slice(0, 100), activityAt, activityType: type });
   };
   const client = connect(args, context.cwd, {
     PI_AGENTS_CHILD: "1", PI_AGENTS_PARENT_SESSION_ID: context.parentId, PI_AGENTS_TASK_ID: task.id
   }, event => {
+    if (event.type === "message_start" && event.message.role === "assistant") activity("generating", "generating");
+    if (event.type === "message_update") activity("generating", "generating");
     if (event.type === "tool_execution_start") activity("executing", `tool: ${event.toolName}`);
     if (event.type === "tool_execution_end") activity("executing", `done: ${event.toolName}`);
     if (event.type === "message_end" && event.message.role === "assistant") {
       reason = event.message.errorMessage || event.message.stopReason;
       output = event.message.content.map(c => c.type === "text" ? c.text : "").join("");
-      lastActivityAt = Date.now();
-      activityType = "idle";
-      report({ activity: "ready", activityAt: lastActivityAt, activityType: "idle" });
+      activity("idle", "ready");
     }
     if (event.type === "agent_settled") {
       if (event.aborted) reason = "aborted";
@@ -101,6 +98,7 @@ export async function runWorker(
     const prefix = `You are a managed Pi subagent executing a bounded task.\nReturn concise results to your parent agent. Do not delegate.\n\nPI_AGENTS_CHILD=1 identifies this context and disables Substrate delegation. Subprocesses inherit this marker.\n\nStop when sufficient evidence answers your assigned task.\n\n${instruction}`;
     const { disposition } = await client.send({ type: "prompt", message: `${prefix}\n\n${task.prompt}` });
     if (disposition !== "started") throw Error(`Unexpected prompt disposition: ${disposition}`);
+    activity("generating", "generating");
     context.ready(async text => {
       if ((await client.send({ type: "steer", message: text })).disposition !== "queued") throw Error("Instruction not queued");
     });

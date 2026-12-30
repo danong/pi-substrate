@@ -51,9 +51,11 @@ export default function agents(pi: ExtensionAPI) {
   let uiContext: ExtensionContext | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let unsubscribe: (() => void) | undefined;
-  function refresh() {
+  let renderTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastRenderAt = 0;
+  function render() {
     if (!uiContext?.hasUI || !runtime) return;
-    const all = runtime.list();
+    const all = runtime.progress();
     const active = all.filter(r => r.status === "running" || r.status === "queued");
     if (!active.length) {
       uiContext.ui.setWidget("agents", undefined);
@@ -72,6 +74,12 @@ export default function agents(pi: ExtensionAPI) {
       return `  ${icon} ${r.model}${r.label ? ` ${r.label}` : ""}  ${elapsed}s  ${status}${suffix}`;
     })];
     uiContext.ui.setWidget("agents", lines);
+  }
+  function refresh() {
+    // Streaming emits an update per token; coalesce bursts into ~500ms renders.
+    if (renderTimer) return;
+    const wait = Math.max(0, 500 - (Date.now() - lastRenderAt));
+    renderTimer = setTimeout(() => { renderTimer = undefined; lastRenderAt = Date.now(); render(); }, wait);
   }
   async function control(ctx: ExtensionContext) {
     if (!ctx.hasUI) return;
@@ -122,6 +130,8 @@ export default function agents(pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
     if (timer) clearInterval(timer);
     timer = undefined;
+    if (renderTimer) clearTimeout(renderTimer);
+    renderTimer = undefined;
     unsubscribe?.();
     unsubscribe = undefined;
     uiContext?.ui.setWidget("agents", undefined);
