@@ -34,7 +34,7 @@ function summaries(results: Result[]) {
 function describe(results: Result[]) {
   return results.map(r => [
     `${r.id} ${r.status} ${r.model}${r.label ? ` (${r.label})` : ""}`,
-    r.changedFiles?.length ? `${r.integration}: ${r.changedFiles.slice(0, 8).join(", ")}${r.changedFiles.length > 8 ? " …" : ""}` : "",
+    r.changedFiles?.length && r.integration ? `${r.integration}: ${r.changedFiles.slice(0, 8).join(", ")}${r.changedFiles.length > 8 ? " …" : ""}` : "",
     r.error
   ].filter(Boolean).join(" — ")).join("\n") || "No agents.";
 }

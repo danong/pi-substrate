@@ -159,7 +159,6 @@ export class Runtime {
           Object.assign(result, patch);
           if (patch.patchId) {
             job.batch.retain = true;
-            if (status === "completed") result.integration = "pending";
           }
           await rm(work, { recursive: true, force: true });
         } catch (e) {
@@ -192,6 +191,9 @@ export class Runtime {
     if (start !== undefined) job.result.durationMs = Date.now() - start;
     this.active.delete(job);
     job.result.status = job.controller.signal.aborted ? "cancelled" : status;
+    if (job.result.runDir && job.result.patchId && job.result.status === "completed") {
+      job.result.integration = "pending";
+    }
     this.changed();
     try { this.finish(structuredClone(job.result)); }
     catch (e) { console.error("Failed to record delegation:", e); }
