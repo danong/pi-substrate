@@ -1,0 +1,60 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Runtime, type Task } from "../src/runtime.ts";
+
+const context = { cwd: process.cwd(), trusted: false, parentId: "test" };
+const task = (model = "local/a"): Task => ({ prompt: "test", workspace: "shared", model });
+
+test("interrupting wait leaves submitted jobs alive; foreground interruption cancels only its batch", async () => {
+  const rt = new Runtime({ defaultModel: "local/a" }, async (_, ctx) =>
+    new Promise((_, reject) => ctx.signal.addEventListener("abort", () => reject(Error("abort")))));
+  const signal = new AbortController();
+  const background = rt.submit([task()], context);
+  const wait = rt.wait(background, "all", undefined, signal.signal);
+  const run = rt.run([task(), task()], context, signal.signal);
+  signal.abort();
+  await Promise.all([assert.rejects(wait), assert.rejects(run)]);
+  assert.deepEqual(rt.list().map(r => r.status), ["running", "cancelled", "cancelled"]);
+  await rt.shutdown();
+});
+
+test("overlapping caps, steering, event waits and cancellation during teardown", async () => {
+  const gates = Array.from({ length: 4 }, () => Promise.withResolvers<string>());
+  const calls: string[] = [];
+  const runtime = new Runtime({
+    defaultModel: "local/a", concurrency: { total: 2, providers: { local: 1 }, models: { "local/a": 2, "cloud/c": 1 } }
+  }, async (t, ctx) => {
+    const gate = gates[calls.length];
+    calls.push(t.model);
+    ctx.ready(async text => gate.resolve(text));
+    return gate.promise;
+  });
+  const ids = runtime.submit([task(), task("local/b"), task("cloud/c"), task("cloud/c")], context);
+  assert.deepEqual(calls, ["local/a", "cloud/c"]);
+  assert.equal((await runtime.wait(ids, "all", 1)).timedOut, true);
+  const cancelled = runtime.cancel([ids[0]]);
+  assert.equal(calls.length, 2);
+  gates[0].resolve("");
+  await cancelled;
+  assert.equal(calls[2], "local/b");
+  assert.equal((await runtime.wait(ids, "any")).results[0].status, "cancelled");
+  await runtime.cancel([ids[3]]);
+  await runtime.message(ids[2], "ok");
+  gates[2].resolve("done");
+  const { results } = await runtime.wait(ids);
+  assert.deepEqual(results.map(r => r.status), ["cancelled", "completed", "completed", "cancelled"]);
+  assert.equal(results[2].output, "ok");
+  assert.equal(calls.length, 3);
+});
+
+test("setup failure releases capacity; shutdown drains queued and running jobs", async () => {
+  const runtime = new Runtime({ defaultModel: "local/a", concurrency: { total: 1 } }, async (t, ctx) => {
+    if (t.model === "bad/key") throw Error("Unknown model");
+    return new Promise((_, reject) => ctx.signal.addEventListener("abort", () => reject(Error("abort"))));
+  });
+  const ids = runtime.submit([task("bad/key"), task(), task()], context);
+  await runtime.wait(ids, "any");
+  await runtime.shutdown();
+  assert.deepEqual(runtime.list().map(r => r.status), ["failed", "cancelled", "cancelled"]);
+  assert.throws(() => runtime.submit([task()], context));
+});

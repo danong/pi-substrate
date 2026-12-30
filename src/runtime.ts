@@ -1,0 +1,197 @@
+import { randomUUID } from "node:crypto";
+import type { execute, sumUsage } from "./session.ts";
+import type { RpcSessionState } from "@earendil-works/pi-coding-agent";
+type ThinkingLevel = RpcSessionState["thinkingLevel"];
+
+export interface Task {
+  prompt: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+  label?: string;
+  workspace?: "shared" | "isolated";
+}
+
+export interface Config {
+  defaultModel: string;
+  defaultThinking?: ThinkingLevel;
+  concurrency?: { total?: number; default?: number; providers?: Record<string, number>; models?: Record<string, number> };
+}
+
+export interface Result {
+  id: string;
+  model: string;
+  label?: string;
+  thinking?: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  submittedAt: number;
+  queueMs?: number;
+  durationMs?: number;
+  sessionId?: string;
+  sessionFile?: string;
+  usage?: ReturnType<typeof sumUsage>;
+  output?: string;
+  error?: string;
+}
+
+type Context = Omit<Parameters<typeof execute>[1], "signal" | "ready">;
+type Job = {
+  result: Result;
+  task: Task & { model: string; id: string };
+  context: Context;
+  controller: AbortController;
+  done: PromiseWithResolvers<void>;
+  steer?: (message: string) => Promise<void>;
+};
+
+export class Runtime {
+  private jobs = new Map<string, Job>();
+  private active = new Set<Job>();
+  private closed = false;
+  private config: Config;
+  private execute: typeof execute;
+  private finish: (result: Result) => void;
+
+  constructor(config: Config, worker: typeof execute, finish: (result: Result) => void = () => {}) {
+    this.config = structuredClone(config);
+    this.execute = worker;
+    this.finish = finish;
+    const limits = config.concurrency;
+    for (const n of [limits?.total, limits?.default, ...Object.values(limits?.providers ?? {}), ...Object.values(limits?.models ?? {})]) {
+      if (n !== undefined && (!Number.isSafeInteger(n) || n < 1)) throw Error("Invalid concurrency limit");
+    }
+  }
+
+  submit(tasks: Task[], context: Context): string[] {
+    if (this.closed || !tasks.length) throw Error("Runtime closed or batch empty");
+    const jobs = tasks.map<Job>(input => {
+      const id = randomUUID();
+      const model = input.model ?? this.config.defaultModel;
+      if (!input.prompt.trim() || !/^[^\s/]+\/\S+$/.test(model)) throw Error("Expected prompt and provider/model");
+      if (input.workspace !== "shared") throw Error("Isolation not yet available");
+      const thinking = input.thinking ?? this.config.defaultThinking;
+      return {
+        task: { ...input, id, model, thinking }, context: { ...context },
+        result: { id, model, thinking, label: input.label, status: "queued", submittedAt: Date.now() },
+        controller: new AbortController(), done: Promise.withResolvers<void>()
+      };
+    });
+    for (const job of jobs) this.jobs.set(job.task.id, job);
+    this.drain();
+    return jobs.map(job => job.task.id);
+  }
+
+  private drain() {
+    if (this.closed) return;
+    const limits = this.config.concurrency;
+    for (const job of this.jobs.values()) {
+      if (this.active.size >= (limits?.total ?? 4)) break;
+      if (job.result.status !== "queued") continue;
+      const { model } = job.task;
+      const provider = model.split("/")[0];
+      const running = [...this.active];
+      if (running.filter(j => j.task.model === model).length >= (limits?.models?.[model] ?? limits?.default ?? 2)) continue;
+      if (running.filter(j => j.task.model.startsWith(provider + "/")).length >= (limits?.providers?.[provider] ?? Infinity)) continue;
+      this.active.add(job);
+      job.result.status = "running";
+      void this.start(job);
+    }
+  }
+
+  private async start(job: Job) {
+    const { result, controller: { signal } } = job;
+    const start = Date.now();
+    result.queueMs = start - result.submittedAt;
+    try {
+      const output = await this.execute(job.task, {
+        ...job.context, signal, ready: steer => { job.steer = steer; }
+      }, data => Object.assign(result, data));
+      result.output = output.length > 8000 ? output.slice(0, 8000) + "… [truncated]" : output;
+      result.status = "completed";
+    } catch (e) {
+      result.status = "failed";
+      result.error = String(e).slice(0, 1000);
+    } finally {
+      if (signal.aborted) result.status = "cancelled";
+      result.durationMs = Date.now() - start;
+      this.active.delete(job);
+      this.settle(job);
+      this.drain();
+    }
+  }
+
+  private settle(job: Job) {
+    job.steer = undefined;
+    try { this.finish(structuredClone(job.result)); }
+    catch (e) { console.error("Failed to record delegation:", e); }
+    job.done.resolve();
+  }
+
+  private select(ids: string[]) {
+    if (!ids.length) throw Error("Empty selection");
+    return ids.map(id => {
+      const job = this.jobs.get(id);
+      if (!job) throw Error(`Unknown agent ${id}`);
+      return job;
+    });
+  }
+
+  list(ids?: string[]) {
+    return (ids ? this.select(ids) : [...this.jobs.values()]).map(j => structuredClone(j.result));
+  }
+
+  async run(tasks: Task[], context: Context, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const ids = this.submit(tasks, context);
+    try {
+      return (await this.wait(ids, "all", undefined, signal)).results;
+    } catch (error) {
+      await this.cancel(ids);
+      throw error;
+    }
+  }
+
+  async wait(ids: string[], mode: "all" | "any" = "all", timeoutMs?: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const promises = this.select(ids).map(j => j.done.promise);
+    const stop = Promise.withResolvers<boolean>();
+    const abort = () => stop.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => stop.resolve(true), timeoutMs);
+    try {
+      const complete = mode === "any" ? Promise.race(promises) : Promise.all(promises);
+      const timedOut = await Promise.race([complete.then(() => false), stop.promise]);
+      return { timedOut, results: this.list(ids) };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  async message(id: string, text: string) {
+    const [job] = this.select([id]);
+    if (job.result.status === "queued") {
+      job.task.prompt += "\n\nAdditional instruction: " + text;
+      return;
+    }
+    if (!job.steer || job.controller.signal.aborted) throw Error("Agent not accepting messages");
+    await job.steer(text);
+  }
+
+  async cancel(ids: string[]) {
+    const jobs = this.select(ids);
+    for (const job of jobs) {
+      if (job.result.status === "queued") {
+        job.result.status = "cancelled";
+        job.result.queueMs = Date.now() - job.result.submittedAt;
+        this.settle(job);
+      } else if (job.result.status === "running") job.controller.abort();
+    }
+    await Promise.all(jobs.map(j => j.done.promise));
+    return this.list(ids);
+  }
+
+  async shutdown() {
+    this.closed = true;
+    if (this.jobs.size) await this.cancel([...this.jobs.keys()]);
+  }
+}
