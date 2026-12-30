@@ -60,8 +60,12 @@ export default function agents(pi: ExtensionAPI) {
     const lines = [`Agents — ${completed}/${all.length} completed`, ...active.map(r => {
       const elapsed = Math.floor((Date.now() - r.submittedAt) / 1000);
       const idle = !!r.activityAt && Date.now() - r.activityAt > 30_000;
-      const activity = r.activity ? r.activity.replace(/[\r\n\t]/g, " ").slice(0, 70) : r.status;
-      return `  ${r.status === "queued" ? "○" : idle ? "◌" : "●"} ${r.model}${r.label ? ` ${r.label}` : ""}  ${elapsed}s  ${activity}${idle ? " (idle)" : ""}`;
+      const generating = r.activityType === "generating";
+      const executing = r.activityType === "executing";
+      const status = generating ? "generating" : executing ? "executing" : r.activity || r.status;
+      const icon = r.status === "queued" ? "○" : idle ? "◌" : "●";
+      const suffix = idle ? " (idle)" : "";
+      return `  ${icon} ${r.model}${r.label ? ` ${r.label}` : ""}  ${elapsed}s  ${status}${suffix}`;
     })];
     uiContext.ui.setWidget("agents", lines);
   }

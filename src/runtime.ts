@@ -43,6 +43,7 @@ export interface Result {
   error?: string;
   activity?: string;
   activityAt?: number;
+  activityType?: "generating" | "executing" | "idle";
 }
 
 type Context = Omit<Parameters<typeof execute>[1], "signal" | "ready"> & { parentModel?: string };

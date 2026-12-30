@@ -56,15 +56,24 @@ export async function runWorker(
   let output = "";
   let sessionFile: string | undefined;
   let complete = false;
-  const activity = (value: string) => report({ activity: value.slice(0, 100), activityAt: Date.now() });
+  let lastActivityAt = Date.now();
+  let activityType: "generating" | "executing" | "idle" = "idle";
+  const activity = (type: "generating" | "executing", value: string) => {
+    lastActivityAt = Date.now();
+    activityType = type;
+    report({ activity: value.slice(0, 100), activityAt: lastActivityAt, activityType });
+  };
   const client = connect(args, context.cwd, {
     PI_AGENTS_CHILD: "1", PI_AGENTS_PARENT_SESSION_ID: context.parentId, PI_AGENTS_TASK_ID: task.id
   }, event => {
-    if (event.type === "tool_execution_start") activity(`tool: ${event.toolName}`);
-    if (event.type === "tool_execution_end") activity(`done: ${event.toolName}`);
+    if (event.type === "tool_execution_start") activity("executing", `tool: ${event.toolName}`);
+    if (event.type === "tool_execution_end") activity("executing", `done: ${event.toolName}`);
     if (event.type === "message_end" && event.message.role === "assistant") {
       reason = event.message.errorMessage || event.message.stopReason;
       output = event.message.content.map(c => c.type === "text" ? c.text : "").join("");
+      lastActivityAt = Date.now();
+      activityType = "idle";
+      report({ activity: "ready", activityAt: lastActivityAt, activityType: "idle" });
     }
     if (event.type === "agent_settled") {
       if (event.aborted) reason = "aborted";
