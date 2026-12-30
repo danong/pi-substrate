@@ -82,7 +82,7 @@ While agents are queued or running, Substrate shows a live activity widget. Use
 or cancel that agent after confirmation. Instructions are delivered through Pi
 steering and may wait until the child's current tool call finishes.
 
-- **`isolated` (default):** captures working files, not HEAD, including eligible untracked files. Workers have no parent VCS metadata. Ignored dependencies are not copied automatically. Common secret filenames are excluded, but this is not secret detection. Submodules and escaping symlinks are unsupported.
+- **`isolated` (default):** captures working files, not HEAD, including eligible untracked files. Workers have no parent VCS metadata. Ignored dependencies are not copied automatically. Common secret filenames are excluded, but this is not secret detection. Untracked nested repositories are omitted from snapshots; their contents and metadata are never copied. Submodules and escaping symlinks are unsupported.
 - **`shared`:** works in the actual project. The child is instructed not to write, but retains normal tool access. Use only for cooperative investigation.
 - Children start native Pi RPC sessions with the parent's project trust decision. Their own cwd determines resource discovery. Relative package paths, ancestor instructions and parent-only CLI overrides may not carry over. Interactive permission requests fail rather than being approved automatically. Do not rely on this extension to isolate untrusted tasks.
 - Interrupting a foreground run cancels its outstanding agents. Reloading or leaving the parent stops background jobs too. Workers have a 30-minute deadline. Forced termination targets the worker group and direct child groups such as Bash. Orphaned or daemonized processes can survive.

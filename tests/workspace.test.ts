@@ -117,3 +117,29 @@ test("external symlinks fail without creating a usable workspace", async t => {
   await symlink("../outside", join(cwd, "escape"));
   await assert.rejects(snapshot(cwd, { stateDir: join(temp, "state") }), /External symlink/);
 });
+
+for (const exclude of [undefined, ["vendor-repo"]]) test(`untracked nested repository is omitted, not fatal: exclude=${JSON.stringify(exclude)}`, async t => {
+  const temp = await mkdtemp(join(tmpdir(), "nested-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const cwd = join(temp, "project"), stateDir = join(temp, "state");
+  await mkdir(cwd);
+  const cmd = (name: string, ...args: string[]) => execFileSync(name, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  cmd("git", "init", "-q");
+  await writeFile(join(cwd, "source"), "tracked");
+  cmd("git", "add", "source");
+  await writeFile(join(cwd, "AGENTS.md"), "instructions");
+  const nested = join(cwd, "vendor-repo");
+  await mkdir(nested);
+  execFileSync("git", ["init", "-q"], { cwd: nested, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  await writeFile(join(nested, "inner.txt"), "nested");
+  const rt = new Runtime({ defaultModel: "fixture/test", snapshot: { stateDir, exclude } }, async (_, ctx) => {
+    assert.deepEqual((await readdir(ctx.cwd)).sort(), ["AGENTS.md", "source"]);
+    assert.equal(await readFile(join(ctx.cwd, "source"), "utf8"), "tracked");
+    return "ok";
+  });
+  const [result] = await rt.run([{ prompt: "check" }], { cwd, trusted: false, parentId: "test" });
+  assert.equal(result.status, "completed", result.error);
+  assert.equal(result.output, "ok");
+  assert.equal(result.patchId, undefined);
+  assert.equal(await readFile(join(nested, "inner.txt"), "utf8"), "nested"); // nested repository left untouched
+});

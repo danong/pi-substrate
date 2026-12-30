@@ -25,7 +25,8 @@ export async function discover(root: string, options: { include?: string[]; excl
   const git = (args: string[]) => list("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...prefix, "ls-files", "-z", ...args]);
   if (nativeGit) for (const p of await git(["--cached"])) paths.add(p);
   for (const p of await git(["--others", "--exclude-standard", "--exclude=.jj/"])) {
-    if (!generated.test(p)) paths.add(p);
+    // Git reports untracked nested repositories as directory markers (trailing slash); omit them.
+    if (!generated.test(p) && !p.endsWith("/")) paths.add(p);
   }
   for (const p of options.include ?? []) paths.add(p);
 
