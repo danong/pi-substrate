@@ -28,7 +28,7 @@ export async function recoverUsage(file?: string) {
 }
 
 export async function execute(
-  task: { id: string; prompt: string; model: string; thinking?: string },
+  task: { id: string; prompt: string; model: string; thinking?: string; workspace?: "isolated" | "shared" },
   context: { cwd: string; parentFile?: string; parentId: string; trusted: boolean; signal: AbortSignal; ready: (steer: (text: string) => Promise<void>) => void },
   report: (data: Record<string, unknown>) => void,
 ): Promise<string> {
@@ -40,6 +40,7 @@ export async function execute(
       join(getPackageDir(), "dist/bundle/cli.js"), "--mode", "rpc",
       "--provider", task.model.slice(0, slash), "--model", task.model.slice(slash + 1),
       context.trusted ? "--approve" : "--no-approve",
+      "--exclude-tools", "Agent,MessageAgent,StopAgent,AgentStatus,agents_*",
       ...(!parentFile ? ["--no-session"] : []),
       ...(task.thinking ? ["--thinking", task.thinking] : [])
   ]);
@@ -83,7 +84,9 @@ export async function runWorker(
     report({ sessionId: state.sessionId, sessionFile: state.sessionFile, thinking: state.thinkingLevel });
     if (`${state.model?.provider}/${state.model?.id}` !== task.model) throw Error(`Model unavailable: ${task.model}`);
     stop.throwIfAborted();
-    const { disposition } = await client.send({ type: "prompt", message: `Investigate only; do not modify any files or delegate.\n\n${task.prompt}` });
+    const instruction = task.workspace === "shared" ? "Investigate only; do not modify files." :
+      "Edit only this private working directory. Do not commit or modify other workspaces.";
+    const { disposition } = await client.send({ type: "prompt", message: `${instruction} Do not delegate.\n\n${task.prompt}` });
     if (disposition !== "started") throw Error(`Unexpected prompt disposition: ${disposition}`);
     context.ready(async text => {
       if ((await client.send({ type: "steer", message: text })).disposition !== "queued") throw Error("Instruction not queued");

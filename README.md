@@ -2,7 +2,11 @@
 
 Pi Substrate is a work-in-progress delegation runtime for Pi 1.12. It schedules batches across local and cloud models. Limits apply within one parent runtime, not across independent Pi processes.
 
-Only cooperative shared-workspace scouting is currently available. It asks the child not to edit files; it does not sandbox tools. Isolated implementation, changeset integration, and the installable extension are planned.
+The TypeScript runtime defaults to isolated workspaces. A batch captures current working files in a private Git repository, including eligible untracked files. Each worker gets a separate checkout without parent VCS metadata. Explicit `workspace: "shared"` skips the copy for cooperative read-only scouting. Neither mode is a security sandbox.
+
+Start at the project root. Snapshot options accept a `stateDir` outside the project, exact prerequisite file paths in `include`, and paths or directory prefixes in `exclude`. Common secret filenames are omitted, but this is not secret detection. External symlinks and submodules are unsupported.
+
+Changed runs retain a private repository under the platform state directory (`pi-substrate/`), including changes from failed workers. Inspect a result with `git --git-dir="$runDir/repository.git" show "$patchId"`. After reviewing **all** results in the batch, remove its run directory to discard it. Integration and the installable extension are planned.
 
 ## Development
 

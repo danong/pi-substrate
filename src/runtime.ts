@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
+import { snapshot, type SnapshotOptions } from "./workspace.ts";
 import type { execute, sumUsage } from "./session.ts";
 import type { RpcSessionState } from "@earendil-works/pi-coding-agent";
 type ThinkingLevel = RpcSessionState["thinkingLevel"];
@@ -12,6 +14,7 @@ export interface Task {
 }
 
 export interface Config {
+  snapshot?: SnapshotOptions;
   defaultModel: string;
   defaultThinking?: ThinkingLevel;
   concurrency?: { total?: number; default?: number; providers?: Record<string, number>; models?: Record<string, number> };
@@ -28,6 +31,9 @@ export interface Result {
   durationMs?: number;
   sessionId?: string;
   sessionFile?: string;
+  runDir?: string;
+  patchId?: string;
+  changedFiles?: string[];
   usage?: ReturnType<typeof sumUsage>;
   usageStatus?: "complete" | "partial" | "unavailable";
   output?: string;
@@ -36,6 +42,7 @@ export interface Result {
 
 type Context = Omit<Parameters<typeof execute>[1], "signal" | "ready">;
 type Job = {
+  batch?: { workspace: ReturnType<typeof snapshot>; remaining: number; retain: boolean };
   result: Result;
   task: Task & { model: string; id: string };
   context: Context;
@@ -68,7 +75,6 @@ export class Runtime {
       const id = randomUUID();
       const model = input.model ?? this.config.defaultModel;
       if (!input.prompt.trim() || !/^[^\s/]+\/\S+$/.test(model)) throw Error("Expected prompt and provider/model");
-      if (input.workspace !== "shared") throw Error("Isolation not yet available");
       const thinking = input.thinking ?? this.config.defaultThinking;
       return {
         task: { ...input, id, model, thinking }, context: { ...context },
@@ -76,6 +82,13 @@ export class Runtime {
         controller: new AbortController(), done: Promise.withResolvers<void>()
       };
     });
+    const isolated = jobs.filter(j => j.task.workspace !== "shared");
+    if (isolated.length) {
+      const workspace = snapshot(context.cwd, this.config.snapshot);
+      void workspace.catch(() => {}); // queued jobs await this same promise on admission
+      const batch = { workspace, remaining: isolated.length, retain: false };
+      for (const job of isolated) job.batch = batch;
+    }
     for (const job of jobs) this.jobs.set(job.task.id, job);
     this.drain();
     return jobs.map(job => job.task.id);
@@ -103,9 +116,17 @@ export class Runtime {
     const start = Date.now();
     result.queueMs = start - result.submittedAt;
     result.usageStatus = "unavailable";
+    let work: string | undefined;
     try {
+      if (job.batch) {
+        const space = await job.batch.workspace;
+        signal.throwIfAborted();
+        result.runDir = space.dir;
+        work = await space.checkout(result.id);
+        signal.throwIfAborted();
+      }
       const output = await this.execute(job.task, {
-        ...job.context, signal, ready: steer => { job.steer = steer; }
+        ...job.context, cwd: work ?? job.context.cwd, signal, ready: steer => { job.steer = steer; }
       }, data => Object.assign(result, data));
       result.output = output.length > 8000 ? output.slice(0, 8000) + "… [truncated]" : output;
       result.status = "completed";
@@ -113,16 +134,35 @@ export class Runtime {
       result.status = "failed";
       result.error = String(e).slice(0, 1000);
     } finally {
+      job.steer = undefined;
+      if (job.batch && work) {
+        try {
+          const patch = await (await job.batch.workspace).save(result.id);
+          Object.assign(result, patch);
+          if (patch.patchId) job.batch.retain = true;
+          await rm(work, { recursive: true, force: true });
+        } catch (e) {
+          job.batch.retain = true;
+          result.status = "failed";
+          result.error = `Workspace retained at ${work}: ${e}`;
+        }
+      }
       if (signal.aborted) result.status = "cancelled";
       result.durationMs = Date.now() - start;
       this.active.delete(job);
-      this.settle(job);
+      await this.settle(job);
       this.drain();
     }
   }
 
-  private settle(job: Job) {
+  private async settle(job: Job) {
     job.steer = undefined;
+    const batch = job.batch;
+    job.batch = undefined;
+    if (batch && --batch.remaining === 0 && !batch.retain) {
+      const space = await batch.workspace.catch(() => undefined);
+      if (space) await rm(space.dir, { recursive: true, force: true }).catch(console.error);
+    }
     try { this.finish(structuredClone(job.result)); }
     catch (e) { console.error("Failed to record delegation:", e); }
     job.done.resolve();
@@ -185,7 +225,7 @@ export class Runtime {
       if (job.result.status === "queued") {
         job.result.status = "cancelled";
         job.result.queueMs = Date.now() - job.result.submittedAt;
-        this.settle(job);
+        void this.settle(job);
       } else if (job.result.status === "running") job.controller.abort();
     }
     await Promise.all(jobs.map(j => j.done.promise));
