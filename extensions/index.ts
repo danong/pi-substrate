@@ -34,7 +34,7 @@ function summaries(results: Result[]) {
 function describe(results: Result[]) {
   return results.map(r => [
     `${r.id} ${r.status} ${r.model}${r.label ? ` (${r.label})` : ""}`,
-    r.changedFiles?.length && r.integration ? `${r.integration}: ${r.changedFiles.slice(0, 8).join(", ")}${r.changedFiles.length > 8 ? " …" : ""}` : "",
+    r.changedFiles?.length ? `${r.integration ?? "retained, not integrable"}: ${r.changedFiles.slice(0, 8).join(", ")}${r.changedFiles.length > 8 ? " …" : ""}` : "",
     r.error
   ].filter(Boolean).join(" — ")).join("\n") || "No agents.";
 }
@@ -66,13 +66,10 @@ export default function agents(pi: ExtensionAPI) {
       const completed = all.length - active.length;
       const lines = [`Agents — ${completed}/${all.length} completed`, ...active.map(r => {
         const elapsed = Math.floor((Date.now() - r.submittedAt) / 1000);
-        const idle = !!r.activityAt && Date.now() - r.activityAt > 30_000;
-        const generating = r.activityType === "generating";
-        const executing = r.activityType === "executing";
-        const status = generating ? "generating" : executing ? "executing" : r.activity || r.status;
-        const icon = r.status === "queued" ? "○" : idle ? "◌" : "●";
-        const suffix = idle ? " (idle)" : "";
-        return `  ${icon} ${r.model}${r.label ? ` ${r.label}` : ""}  ${elapsed}s  ${status}${suffix}`;
+        const quiet = !!r.activityAt && Date.now() - r.activityAt > 30_000;
+        const detail = r.activity ? r.activity.replace(/[\r\n\t]/g, " ").slice(0, 70) : r.status;
+        const icon = r.status === "queued" ? "○" : quiet ? "◌" : "●";
+        return `  ${icon} ${r.model}${r.label ? ` ${r.label}` : ""}  ${elapsed}s  ${detail}${quiet ? " (no recent events)" : ""}`;
       })];
       uiContext.ui.setWidget("agents", lines);
     } catch (e) {
