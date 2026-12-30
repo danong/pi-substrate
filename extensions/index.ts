@@ -55,7 +55,11 @@ export default function agents(pi: ExtensionAPI) {
     if (!uiContext?.hasUI || !runtime) return;
     const all = runtime.list();
     const active = all.filter(r => r.status === "running" || r.status === "queued");
-    if (!active.length) { uiContext.ui.setWidget("agents", undefined); return; }
+    if (!active.length) {
+      uiContext.ui.setWidget("agents", undefined);
+      if (timer) { clearInterval(timer); timer = undefined; }
+      return;
+    }
     const completed = all.length - active.length;
     const lines = [`Agents — ${completed}/${all.length} completed`, ...active.map(r => {
       const elapsed = Math.floor((Date.now() - r.submittedAt) / 1000);
@@ -148,7 +152,6 @@ export default function agents(pi: ExtensionAPI) {
     parameters: schema.run, outputSchema: schema.results,
     async execute(callId, { tasks, background }, signal, _update, ctx) {
       uiContext = ctx;
-      if (!timer) timer = setInterval(refresh, 1000);
       signal?.throwIfAborted();
       const rt = get(ctx);
       unsubscribe ??= rt.subscribe(refresh);
@@ -158,6 +161,7 @@ export default function agents(pi: ExtensionAPI) {
         parentModel: ctx.model && `${ctx.model.provider}/${ctx.model.id}`
       });
       const initial = rt.list(ids);
+      if (ctx.hasUI && !timer) timer = setInterval(refresh, 1000);
       refresh();
       pi.appendEntry("agents.submitted", {
         parentId, callId, tasks: initial.map(({ id, model, thinking, submittedAt }, i) => ({
