@@ -315,9 +315,18 @@ export class Runtime {
   private deliver(job: Job) {
     const operation = (job.delivering ?? Promise.resolve()).then(async () => {
       while (job.inbox.length) {
+        if (job.controller.signal.aborted) return; // cancelled; remaining instructions die with the job
         const steer = job.steer;
         if (!steer) return; // worker still initializing; instructions stay buffered
-        await steer(job.inbox.shift()!);
+        const text = job.inbox.shift()!;
+        try {
+          await steer(text);
+        } catch (e) {
+          // Surface delivery failure on the agent's result; never retry an ambiguous RPC failure.
+          job.result.error ??= `Instruction delivery failed: ${String(e)}`;
+          this.changed();
+          // Continue: later instructions must not strand behind one failed send.
+        }
       }
     });
     job.delivering = operation.then(() => {}, () => {});

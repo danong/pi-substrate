@@ -73,6 +73,61 @@ test("instructions during worker initialization are buffered until steering is r
   await runtime.shutdown();
 });
 
+test("failed buffered delivery is observable on the result and strands nothing", async () => {
+  const init = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<string>();
+  const delivered: string[] = [];
+  let attempts = 0;
+  const runtime = new Runtime({ defaultModel: "local/a" }, async (_, ctx) => {
+    await init.promise; // initialization stalls before the RPC steering handler exists
+    ctx.ready(async text => {
+      attempts++;
+      if (attempts === 1) throw Error("Instruction not queued"); // the first buffered instruction is rejected
+      delivered.push(text);
+      gate.resolve(text);
+    });
+    return gate.promise;
+  });
+  const ids = runtime.submit([task()], context);
+  await runtime.message(ids[0], "first");
+  await runtime.message(ids[0], "second");
+  assert.deepEqual(delivered, []); // buffered during initialization
+  init.resolve();
+  const { timedOut, results } = await runtime.wait(ids, "all", 1000);
+  assert.equal(timedOut, false, "worker stalled; buffered delivery did not complete");
+  assert.equal(results[0].status, "completed");
+  assert.match(results[0].error ?? "", /Instruction delivery failed/); // observable through the result
+  assert.deepEqual(delivered, ["second"]); // later instruction still delivered
+  assert.equal(attempts, 2); // rejected instruction is not retried
+  assert.equal(results[0].output, "second");
+  await runtime.shutdown();
+});
+
+test("steering delivery stops when the job is cancelled mid-batch", async () => {
+  const delivered: string[] = [];
+  const started = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<void>();
+  const runtime = new Runtime({ defaultModel: "local/a" }, async (_, ctx) => {
+    ctx.ready(async text => {
+      if (text === "first") { started.resolve(); await hold.promise; return; }
+      delivered.push(text);
+    });
+    return new Promise((_, reject) => ctx.signal.addEventListener("abort", () => setTimeout(() => reject(Error("abort")), 10)));
+  });
+  const ids = runtime.submit([task()], context);
+  void runtime.message(ids[0], "first");
+  void runtime.message(ids[0], "second");
+  await started.promise; // first send is in flight
+  const cancelled = runtime.cancel([ids[0]]);
+  hold.resolve();
+  await new Promise(resolve => setTimeout(resolve, 0)); // let the delivery loop resume after the in-flight send
+  assert.deepEqual(delivered, []); // cancellation checked before the second send
+  await cancelled;
+  assert.deepEqual(delivered, []); // cancellation checked before the second send
+  assert.equal(runtime.list()[0].status, "cancelled");
+  await runtime.shutdown();
+});
+
 test("setup failure releases capacity; shutdown drains queued and running jobs", async () => {
   const runtime = new Runtime({ defaultModel: "local/a", concurrency: { total: 1 } }, async (t, ctx) => {
     if (t.model === "bad/key") throw Error("Unknown model");
