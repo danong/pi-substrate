@@ -33,11 +33,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       const usage = { input: 2, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 3,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
       const delta = text => ({ type: "message_update", usage, assistantMessageEvent: { type: "text_delta", delta: text } });
+      // Pi finalizes the assistant message (message_end) before executing its tool calls.
       send({ type: "message_start", message: { role: "assistant", content: [] } });
       send(delta("Hello"));
-      send({ type: "tool_execution_start", toolCallId: "call_1", toolName: "bash", args: { command: "ls" } });
-      send({ type: "tool_execution_end", toolCallId: "call_1", toolName: "bash", result: { content: [] }, isError: false });
       send({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [] } });
+      send({ type: "tool_execution_start", toolCallId: "call_1", toolName: "bash", args: { command: "ls" } });
+      send({ type: "tool_execution_update", toolCallId: "call_1", toolName: "bash", args: { command: "ls" }, partialResult: "partial output" });
+      send({ type: "tool_execution_end", toolCallId: "call_1", toolName: "bash", result: { content: [] }, isError: false });
       send({ type: "message_start", message: { role: "assistant", content: [] } });
       send(delta(" world"));
       send({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Hello world" }] } });

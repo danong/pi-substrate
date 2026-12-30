@@ -51,15 +51,16 @@ test("message and tool events produce a deterministic activity sequence", { time
   assert.equal(output, "Hello world");
   const activity = reports.filter(r => "activity" in r);
   assert.deepEqual(activity.map(r => [r.activity, r.activityType]), [
-    ["generating", "generating"],  // execution start
-    ["generating", "generating"],  // message_start
-    ["generating", "generating"],  // message_update
-    ["tool: bash", "executing"],   // tool_execution_start
-    ["done: bash", "executing"],   // tool_execution_end
-    ["ready", "idle"],             // first turn ends
-    ["generating", "generating"],  // message_start
-    ["generating", "generating"],  // message_update
-    ["ready", "idle"]              // final turn ends
+    ["generating", "generating"],   // execution start
+    ["generating", "generating"],   // message_start
+    ["generating", "generating"],   // message_update
+    ["ready", "idle"],              // assistant turn ends before its tools run
+    ["tool: bash", "executing"],    // tool_execution_start
+    ["running: bash", "executing"], // tool_execution_update
+    ["done: bash", "executing"],    // tool_execution_end
+    ["generating", "generating"],   // message_start
+    ["generating", "generating"],   // message_update
+    ["ready", "idle"]               // final turn ends
   ]);
   const at = activity.map(r => r.activityAt as number);
   assert.ok(at.every((t, i) => t >= (at[i - 1] ?? 0)));

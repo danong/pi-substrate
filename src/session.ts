@@ -66,6 +66,7 @@ export async function runWorker(
     if (event.type === "message_start" && event.message.role === "assistant") activity("generating", "generating");
     if (event.type === "message_update") activity("generating", "generating");
     if (event.type === "tool_execution_start") activity("executing", `tool: ${event.toolName}`);
+    if (event.type === "tool_execution_update") activity("executing", `running: ${event.toolName}`);
     if (event.type === "tool_execution_end") activity("executing", `done: ${event.toolName}`);
     if (event.type === "message_end" && event.message.role === "assistant") {
       reason = event.message.errorMessage || event.message.stopReason;
