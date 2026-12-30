@@ -54,26 +54,30 @@ export default function agents(pi: ExtensionAPI) {
   let renderTimer: ReturnType<typeof setTimeout> | undefined;
   let lastRenderAt = 0;
   function render() {
-    if (!uiContext?.hasUI || !runtime) return;
-    const all = runtime.progress();
-    const active = all.filter(r => r.status === "running" || r.status === "queued");
-    if (!active.length) {
-      uiContext.ui.setWidget("agents", undefined);
-      if (timer) { clearInterval(timer); timer = undefined; }
-      return;
+    if (uiContext?.mode !== "tui" || !runtime) return;
+    try {
+      const all = runtime.progress();
+      const active = all.filter(r => r.status === "running" || r.status === "queued");
+      if (!active.length) {
+        if (timer) { clearInterval(timer); timer = undefined; }
+        uiContext.ui.setWidget("agents", undefined);
+        return;
+      }
+      const completed = all.length - active.length;
+      const lines = [`Agents — ${completed}/${all.length} completed`, ...active.map(r => {
+        const elapsed = Math.floor((Date.now() - r.submittedAt) / 1000);
+        const idle = !!r.activityAt && Date.now() - r.activityAt > 30_000;
+        const generating = r.activityType === "generating";
+        const executing = r.activityType === "executing";
+        const status = generating ? "generating" : executing ? "executing" : r.activity || r.status;
+        const icon = r.status === "queued" ? "○" : idle ? "◌" : "●";
+        const suffix = idle ? " (idle)" : "";
+        return `  ${icon} ${r.model}${r.label ? ` ${r.label}` : ""}  ${elapsed}s  ${status}${suffix}`;
+      })];
+      uiContext.ui.setWidget("agents", lines);
+    } catch (e) {
+      console.error("Progress rendering failed:", e);
     }
-    const completed = all.length - active.length;
-    const lines = [`Agents — ${completed}/${all.length} completed`, ...active.map(r => {
-      const elapsed = Math.floor((Date.now() - r.submittedAt) / 1000);
-      const idle = !!r.activityAt && Date.now() - r.activityAt > 30_000;
-      const generating = r.activityType === "generating";
-      const executing = r.activityType === "executing";
-      const status = generating ? "generating" : executing ? "executing" : r.activity || r.status;
-      const icon = r.status === "queued" ? "○" : idle ? "◌" : "●";
-      const suffix = idle ? " (idle)" : "";
-      return `  ${icon} ${r.model}${r.label ? ` ${r.label}` : ""}  ${elapsed}s  ${status}${suffix}`;
-    })];
-    uiContext.ui.setWidget("agents", lines);
   }
   function refresh() {
     // Streaming emits an update per token; coalesce bursts into ~500ms renders.
@@ -134,8 +138,10 @@ export default function agents(pi: ExtensionAPI) {
     renderTimer = undefined;
     unsubscribe?.();
     unsubscribe = undefined;
-    uiContext?.ui.setWidget("agents", undefined);
+    const ui = uiContext?.ui;
     uiContext = undefined;
+    try { ui?.setWidget("agents", undefined); }
+    catch (e) { console.error("Progress widget cleanup failed:", e); }
     await runtime?.shutdown();
     runtime = undefined;
   });
@@ -164,14 +170,15 @@ export default function agents(pi: ExtensionAPI) {
       uiContext = ctx;
       signal?.throwIfAborted();
       const rt = get(ctx);
-      unsubscribe ??= rt.subscribe(refresh);
+      // Widgets are terminal-only; hasUI is also true in RPC mode.
+      if (ctx.mode === "tui") unsubscribe ??= rt.subscribe(refresh);
       const parentId = ctx.sessionManager.getSessionId();
       const ids = rt.submit(tasks, {
         cwd: ctx.cwd, parentId, parentFile: ctx.sessionManager.getSessionFile(), trusted: ctx.isProjectTrusted(),
         parentModel: ctx.model && `${ctx.model.provider}/${ctx.model.id}`
       });
       const initial = rt.list(ids);
-      if (ctx.hasUI && !timer) timer = setInterval(refresh, 1000);
+      if (ctx.mode === "tui" && !timer) timer = setInterval(refresh, 1000);
       refresh();
       pi.appendEntry("agents.submitted", {
         parentId, callId, tasks: initial.map(({ id, model, thinking, submittedAt }, i) => ({
