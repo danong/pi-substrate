@@ -37,13 +37,18 @@ export async function discover(root: string, options: { include?: string[]; excl
     if (blocked.test(p) || options.exclude?.some(x => p === x || p.startsWith(x + "/"))) continue;
     let dir = root;
     try {
+      let replaced = false;
       for (const part of parts.slice(0, -1)) {
         dir = join(dir, part);
         if (dirs.has(dir)) continue;
-        if (!(await lstat(dir)).isDirectory()) throw Error(`Unsafe ancestor: ${dir}`);
+        const st = await lstat(dir);
+        if (st.isFile()) { replaced = true; break; } // directory was replaced by a file
+        if (!st.isDirectory()) throw Error(`Unsafe ancestor: ${dir}`);
         dirs.add(dir);
       }
+      if (replaced) continue;
       const st = await lstat(join(root, p));
+      if (st.isDirectory()) continue; // obsolete baseline path: the file became a directory
       if (!st.isFile() && !st.isSymbolicLink()) throw Error(`Unsupported file: ${p}`);
       files.push(p);
     } catch (e) {

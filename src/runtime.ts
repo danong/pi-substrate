@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { snapshot, type SnapshotOptions } from "./workspace.ts";
+import { integrate, type IntegrationResult } from "./integration.ts";
 import type { execute, sumUsage } from "./session.ts";
 import type { RpcSessionState } from "@earendil-works/pi-coding-agent";
 type ThinkingLevel = RpcSessionState["thinkingLevel"];
@@ -34,6 +35,7 @@ export interface Result {
   runDir?: string;
   patchId?: string;
   changedFiles?: string[];
+  integration?: "pending" | "integrated";
   usage?: ReturnType<typeof sumUsage>;
   usageStatus?: "complete" | "partial" | "unavailable";
   output?: string;
@@ -52,6 +54,7 @@ type Job = {
 };
 
 export class Runtime {
+  private publication = Promise.resolve();
   private jobs = new Map<string, Job>();
   private active = new Set<Job>();
   private closed = false;
@@ -117,6 +120,7 @@ export class Runtime {
     result.queueMs = start - result.submittedAt;
     result.usageStatus = "unavailable";
     let work: string | undefined;
+    let status: Result["status"] = "completed";
     try {
       if (job.batch) {
         const space = await job.batch.workspace;
@@ -129,9 +133,8 @@ export class Runtime {
         ...job.context, cwd: work ?? job.context.cwd, signal, ready: steer => { job.steer = steer; }
       }, data => Object.assign(result, data));
       result.output = output.length > 8000 ? output.slice(0, 8000) + "… [truncated]" : output;
-      result.status = "completed";
     } catch (e) {
-      result.status = "failed";
+      status = "failed";
       result.error = String(e).slice(0, 1000);
     } finally {
       job.steer = undefined;
@@ -139,23 +142,23 @@ export class Runtime {
         try {
           const patch = await (await job.batch.workspace).save(result.id);
           Object.assign(result, patch);
-          if (patch.patchId) job.batch.retain = true;
+          if (patch.patchId) {
+            job.batch.retain = true;
+            result.integration = "pending";
+          }
           await rm(work, { recursive: true, force: true });
         } catch (e) {
           job.batch.retain = true;
-          result.status = "failed";
+          status = "failed";
           result.error = `Workspace retained at ${work}: ${e}`;
         }
       }
-      if (signal.aborted) result.status = "cancelled";
-      result.durationMs = Date.now() - start;
-      this.active.delete(job);
-      await this.settle(job);
+      await this.settle(job, status, start);
       this.drain();
     }
   }
 
-  private async settle(job: Job) {
+  private async settle(job: Job, status: Result["status"], start?: number) {
     job.steer = undefined;
     const batch = job.batch;
     job.batch = undefined;
@@ -163,6 +166,9 @@ export class Runtime {
       const space = await batch.workspace.catch(() => undefined);
       if (space) await rm(space.dir, { recursive: true, force: true }).catch(console.error);
     }
+    if (start !== undefined) job.result.durationMs = Date.now() - start;
+    this.active.delete(job);
+    job.result.status = job.controller.signal.aborted ? "cancelled" : status;
     try { this.finish(structuredClone(job.result)); }
     catch (e) { console.error("Failed to record delegation:", e); }
     job.done.resolve();
@@ -179,6 +185,23 @@ export class Runtime {
 
   list(ids?: string[]) {
     return (ids ? this.select(ids) : [...this.jobs.values()]).map(j => structuredClone(j.result));
+  }
+
+  integrate(ids: string[]): Promise<IntegrationResult> {
+    const operation = this.publication.then(async (): Promise<IntegrationResult> => {
+      const jobs = this.select([...new Set(ids)]);
+      const dir = jobs[0].result.runDir;
+      if (!dir || jobs.some(j => j.result.runDir !== dir)) throw Error("Select isolated agents from one batch");
+      const patches = jobs.map(({ result: r }) => {
+        if (r.status !== "completed" || !r.patchId || !r.changedFiles) throw Error(`No completed changeset: ${r.id}`);
+        return { id: r.id, patchId: r.patchId, changedFiles: r.changedFiles };
+      });
+      const outcome = await integrate(dir, patches, jobs[0].context.cwd);
+      if (outcome.status === "integrated") for (const j of jobs) j.result.integration = "integrated";
+      return outcome;
+    });
+    this.publication = operation.then(() => {}, () => {});
+    return operation;
   }
 
   async run(tasks: Task[], context: Context, signal?: AbortSignal) {
@@ -225,7 +248,7 @@ export class Runtime {
       if (job.result.status === "queued") {
         job.result.status = "cancelled";
         job.result.queueMs = Date.now() - job.result.submittedAt;
-        void this.settle(job);
+        void this.settle(job, "cancelled");
       } else if (job.result.status === "running") job.controller.abort();
     }
     await Promise.all(jobs.map(j => j.done.promise));
@@ -235,5 +258,6 @@ export class Runtime {
   async shutdown() {
     this.closed = true;
     if (this.jobs.size) await this.cancel([...this.jobs.keys()]);
+    await this.publication;
   }
 }

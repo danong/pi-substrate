@@ -86,6 +86,29 @@ test("concurrent workers can write the same file and a no-change batch releases 
   assert.equal(await readFile(join(cwd, "file"), "utf8"), "original");
 });
 
+test("list cannot see completion before changeset and teardown", async t => {
+  const temp = await mkdtemp(join(tmpdir(), "terminal-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const cwd = join(temp, "root");
+  await mkdir(cwd);
+  const capture = Promise.withResolvers<string>();
+  const rt = new Runtime({ defaultModel: "fixture/test", snapshot: { stateDir: join(temp, "state") } },
+    async (_, ctx) => {
+      await writeFile(join(ctx.cwd, "added"), "new");
+      setImmediate(() => capture.resolve(ctx.cwd));
+      return "ok";
+    });
+  const ids = rt.submit([{ prompt: "write" }], { cwd, trusted: false, parentId: "test" });
+  const work = await capture.promise;
+  assert.equal(rt.list()[0].status, "running");
+  await rt.wait(ids);
+  const [result] = rt.list();
+  assert.equal(result.status, "completed", result.error);
+  assert.ok(result.patchId);
+  assert.deepEqual(result.changedFiles, ["added"]);
+  await assert.rejects(stat(work), { code: "ENOENT" });
+});
+
 test("external symlinks fail without creating a usable workspace", async t => {
   const temp = await mkdtemp(join(tmpdir(), "links-"));
   t.after(() => rm(temp, { recursive: true, force: true }));

@@ -30,14 +30,22 @@ export function git(dir: string, args: string[], cwd = dir, index = "index", inp
         ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1",
         ...(args[0] === "init" ? {} : { GIT_DIR: repo, GIT_WORK_TREE: cwd, GIT_INDEX_FILE: join(dir, index) })
       }
-    }, (error, out) => error ? fail(error) : ok(out));
-    proc.stdin!.on("error", fail).end(input);
+    }, (error, out) => error ? fail(Object.assign(error, { stdout: out })) : ok(out));
+    // Fast plumbing commands may already have closed stdin; avoid a zero-byte write.
+    proc.stdin!.on("error", fail);
+    if (input) proc.stdin!.end(input);
+    else proc.stdin!.end();
   });
 }
 
-async function capture(dir: string, root: string, paths: string[]) {
+export async function capture(dir: string, root: string, paths: string[], overlay?: { base: string; touched: string[] }) {
   const index = randomUUID() + ".index";
   try {
+    if (overlay) {
+      await git(dir, ["read-tree", overlay.base], root, index);
+      await git(dir, ["update-index", "--force-remove", "-z", "--stdin"], root, index,
+        overlay.touched.map(path => path + "\0").join(""));
+    }
     await git(dir, ["update-index", "--add", "--remove", "-z", "--stdin"], root, index,
       paths.map(path => path + "\0").join(""));
     return (await git(dir, ["write-tree"], root, index)).trim();

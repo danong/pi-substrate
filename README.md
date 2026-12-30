@@ -6,7 +6,13 @@ The TypeScript runtime defaults to isolated workspaces. A batch captures current
 
 Start at the project root. Snapshot options accept a `stateDir` outside the project, exact prerequisite file paths in `include`, and paths or directory prefixes in `exclude`. Common secret filenames are omitted, but this is not secret detection. External symlinks and submodules are unsupported.
 
-Changed runs retain a private repository under the platform state directory (`pi-substrate/`), including changes from failed workers. Inspect a result with `git --git-dir="$runDir/repository.git" show "$patchId"`. After reviewing **all** results in the batch, remove its run directory to discard it. Integration and the installable extension are planned.
+Changed runs retain a private repository under the platform state directory (`pi-substrate/`), including changes from failed workers. Inspect a result with `git --git-dir="$runDir/repository.git" show "$patchId"`. After reviewing **all** results in the batch, remove its run directory to discard it. The installable extension is planned.
+
+## Integration
+
+`await runtime.integrate(ids)` accepts completed changesets from one batch. Git merges them against the current parent files using the original baseline (`git merge-tree --write-tree --merge-base`, tested with Git 2.53). A conflict leaves the parent untouched. If any selected patch was already integrated, the entire request is a no-op; submit just the remaining IDs.
+
+Publication edits working files, not the parent index or history. Review and test before committing. New Git files are untracked. Avoid editing affected paths during publication: Pi's file queues coordinate cooperating tools, not external writers. Multi-file publication is not atomic. On a `partial` result, inspect the parent and `backupPath` before making further changes. The batch is blocked from automatic retries.
 
 ## Development
 
